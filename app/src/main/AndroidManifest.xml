@@ -13,9 +13,9 @@
         android:requestLegacyExternalStorage="true"
         tools:ignore="UnusedAttribute">
         <service
-            android:name=".CalligraphyReplayService"
+            android:name=".PenReplayService"
             android:exported="false"
-            android:process=":calligraphy" />
+            android:process=":inkReplay" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

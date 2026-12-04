@@ -113,6 +113,8 @@ final class SupernotePen {
 
     void markInk() { hasInk = true; }
 
+    void overlayClearedBySystem() { hasInk = false; }
+
     void clearInk(Runnable afterClear) {
         if (!hasInk) {
             if (afterClear != null) afterClear.run();

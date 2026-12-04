@@ -77,7 +77,7 @@ final class InkGeometry {
 
     static boolean isScribble(Stroke stroke, float unit) {
         List<Sample> points = stroke.points;
-        if (points.size() < 12) return false;
+        if (points.size() < 9) return false;
         Sample origin = points.get(0);
         float xx = 0, yy = 0, xy = 0;
         for (Sample p : points) {
@@ -88,7 +88,7 @@ final class InkGeometry {
         }
         double angle = Math.atan2(2 * xy, xx - yy) / 2;
         float ux = (float) Math.cos(angle), uy = (float) Math.sin(angle);
-        float threshold = 16 * unit;
+        float threshold = 12 * unit;
         float extreme = 0, min = 0, max = 0, length = 0;
         float sideMin = 0, sideMax = 0;
         int direction = 0, reversals = 0;
@@ -117,8 +117,8 @@ final class InkGeometry {
             }
         }
         float span = max - min;
-        return reversals >= 3 && span >= 26 * unit && length >= 2.8f * span
-                && sideMax - sideMin <= 0.85f * span;
+        return reversals >= 3 && span >= 22 * unit && length >= 2.5f * span
+                && sideMax - sideMin <= span;
     }
 
     static boolean intersectsLasso(Stroke stroke, Stroke lasso) {

@@ -28,16 +28,13 @@ import android.text.InputType;
 import android.text.TextUtils;
 import android.util.Log;
 import android.view.Gravity;
-import android.view.Menu;
 import android.view.MotionEvent;
-import android.view.SubMenu;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -64,6 +61,9 @@ public final class MainActivity extends Activity {
     private PenSettings penSettings;
     private SharedPreferences preferences;
     private Button undo, delete, penMenuButton;
+    private FrameLayout penMenuLayer;
+    private final Button[] styleButtons = new Button[PenSettings.Style.values().length];
+    private final Button[] thicknessButtons = new Button[PenSettings.Thickness.values().length];
     private boolean dirty;
     private int openRequest;
 
@@ -108,6 +108,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onBackPressed() {
         if (file == null) super.onBackPressed();
+        else if (penMenuLayer.getVisibility() == View.VISIBLE) setPenMenuVisible(false);
         else leaveCanvas();
     }
 
@@ -123,6 +124,7 @@ public final class MainActivity extends Activity {
         openRequest++;
         file = null;
         inkView = null;
+        penMenuLayer = null;
         LinearLayout root = column();
         LinearLayout heading = row(20);
         TextView title = label("Canvases", 26, true);
@@ -230,7 +232,7 @@ public final class MainActivity extends Activity {
         title.setEllipsize(TextUtils.TruncateAt.END);
         title.setPadding(dp(8), 0, dp(8), 0);
         toolbar.addView(title, weighted());
-        penMenuButton = button("Pen ▾", this::showPenMenu);
+        penMenuButton = downButton("Pen", () -> setPenMenuVisible(penMenuLayer.getVisibility() != View.VISIBLE));
         toolbar.addView(penMenuButton);
         delete = button("Delete", () -> inkView.deleteSelection());
         toolbar.addView(delete);
@@ -243,34 +245,83 @@ public final class MainActivity extends Activity {
         inkView = new InkView(this, file, this::canvasChanged, selectionSurface, penSettings);
         content.addView(inkView, new FrameLayout.LayoutParams(-1, -1));
         content.addView(selectionSurface, new FrameLayout.LayoutParams(-1, -1));
+        penMenuLayer = createPenMenu();
+        content.addView(penMenuLayer, new FrameLayout.LayoutParams(-1, -1));
         root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
         canvasChanged(false);
         setContentView(root);
     }
 
-    private void showPenMenu() {
-        PopupMenu menu = new PopupMenu(this, penMenuButton, Gravity.END);
-        SubMenu styles = menu.getMenu().addSubMenu("Pen · " + penSettings.style.label);
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    private FrameLayout createPenMenu() {
+        FrameLayout layer = new FrameLayout(this);
+        layer.setVisibility(View.GONE);
+        LinearLayout panel = column();
+        panel.setPadding(dp(8), dp(8), dp(8), dp(8));
+        panel.setBackground(buttonBorder(Color.WHITE));
+        // Consume touches on the panel's padding as well as on its buttons.
+        panel.setOnTouchListener((view, event) -> true);
+        layer.setOnHoverListener((view, event) -> true);
+        layer.setOnTouchListener((view, event) -> {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                panel.setVisibility(View.INVISIBLE);
+                penMenuButton.setSelected(false);
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                setPenMenuVisible(false);
+                panel.setVisibility(View.VISIBLE);
+            }
+            return true;
+        });
+
+        LinearLayout choices = null;
         for (PenSettings.Style style : PenSettings.Style.values()) {
-            styles.add(1, style.id, Menu.NONE, style.label)
-                    .setCheckable(true).setChecked(style == penSettings.style)
-                    .setOnMenuItemClickListener(item -> {
-                        usePen(style, savedThickness(style));
-                        return true;
-                    });
+            if (style.ordinal() % 2 == 0) {
+                choices = new LinearLayout(this);
+                panel.addView(choices);
+            }
+            styleButtons[style.ordinal()] = addPenChoice(choices, style.label,
+                    () -> usePen(style, savedThickness(style)));
         }
-        styles.setGroupCheckable(1, true, true);
-        SubMenu sizes = menu.getMenu().addSubMenu("Thickness · " + penSettings.thickness.label);
+        LinearLayout sizes = new LinearLayout(this);
+        panel.addView(sizes);
         for (PenSettings.Thickness thickness : PenSettings.Thickness.values()) {
-            sizes.add(1, thickness.ordinal() + 1, Menu.NONE, thickness.label)
-                    .setCheckable(true).setChecked(thickness == penSettings.thickness)
-                    .setOnMenuItemClickListener(item -> {
-                        usePen(penSettings.style, thickness);
-                        return true;
-                    });
+            thicknessButtons[thickness.ordinal()] = addPenChoice(sizes, thickness.label,
+                    () -> usePen(penSettings.style, thickness));
         }
-        sizes.setGroupCheckable(1, true, true);
-        menu.show();
+        FrameLayout.LayoutParams bounds = new FrameLayout.LayoutParams(
+                dp(282), -2, Gravity.TOP | Gravity.END);
+        bounds.setMargins(dp(8), dp(4), dp(8), 0);
+        layer.addView(panel, bounds);
+        updatePenChoices();
+        return layer;
+    }
+
+    private Button addPenChoice(LinearLayout row, String title, Runnable action) {
+        Button choice = downButton(title, action);
+        choice.setMinWidth(0);
+        choice.setMinimumWidth(0);
+        choice.setPadding(dp(6), 0, dp(6), 0);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
+        params.setMargins(dp(3), dp(3), dp(3), dp(3));
+        row.addView(choice, params);
+        return choice;
+    }
+
+    private void setPenMenuVisible(boolean open) {
+        inkView.setPenMenuOpen(open);
+        penMenuLayer.setVisibility(open ? View.VISIBLE : View.GONE);
+        penMenuButton.setSelected(open);
+        if (open) updatePenChoices();
+    }
+
+    private void updatePenChoices() {
+        for (PenSettings.Style style : PenSettings.Style.values()) {
+            styleButtons[style.ordinal()].setSelected(style == penSettings.style);
+        }
+        for (PenSettings.Thickness thickness : PenSettings.Thickness.values()) {
+            thicknessButtons[thickness.ordinal()].setSelected(thickness == penSettings.thickness);
+        }
     }
 
     private PenSettings.Thickness savedThickness(PenSettings.Style style) {
@@ -279,10 +330,12 @@ public final class MainActivity extends Activity {
     }
 
     private void usePen(PenSettings.Style style, PenSettings.Thickness thickness) {
+        if (penSettings.style == style && penSettings.thickness == thickness) return;
         penSettings = new PenSettings(style, thickness);
         preferences.edit().putInt("pen_type", style.id)
                 .putInt("pen_width_" + style.name(), thickness.ordinal()).apply();
         if (inkView != null) inkView.setPenSettings(penSettings);
+        updatePenChoices();
     }
 
     private void canvasChanged(boolean saveRequested) {
@@ -448,6 +501,26 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
         params.setMarginStart(dp(4));
         button.setLayoutParams(params);
+        return button;
+    }
+
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    private Button downButton(String title, Runnable click) {
+        Button button = button(title, click);
+        button.setStateListAnimator(null);
+        button.setElevation(0);
+        int[] selected = {android.R.attr.state_selected};
+        button.setTextColor(new ColorStateList(new int[][]{selected, new int[0]},
+                new int[]{Color.WHITE, Color.BLACK}));
+        StateListDrawable background = new StateListDrawable();
+        background.addState(selected, buttonBorder(Color.BLACK));
+        background.addState(new int[0], buttonBorder(Color.WHITE));
+        button.setBackground(background);
+        button.setOnHoverListener((view, event) -> true);
+        button.setOnTouchListener((view, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) view.performClick();
+            return true;
+        });
         return button;
     }
 

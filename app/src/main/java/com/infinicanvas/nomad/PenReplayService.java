@@ -23,7 +23,7 @@ import java.util.Map;
 import dalvik.system.DexClassLoader;
 
 /** Runs the on-device Notes renderer away from the UI, including its native code. */
-public final class CalligraphyReplayService extends Service {
+public final class PenReplayService extends Service {
     static final int PREPARE = 1;
     static final int REPLAY = 2;
     static final int WIDTH = 1404;
@@ -38,7 +38,7 @@ public final class CalligraphyReplayService extends Service {
 
     @Override public void onCreate() {
         super.onCreate();
-        thread = new HandlerThread("Calligraphy replay", android.os.Process.THREAD_PRIORITY_BACKGROUND);
+        thread = new HandlerThread("Pen replay", android.os.Process.THREAD_PRIORITY_BACKGROUND);
         thread.start();
         messenger = new Messenger(new Handler(thread.getLooper(), this::handle));
     }
@@ -87,7 +87,6 @@ public final class CalligraphyReplayService extends Service {
     }
 
     private static final class Renderer {
-        private static final int PEN_CALLIGRAPHY = 15;
         private static final int DEVICE_NOMAD = 4;
         private static final int PORTRAIT = 0;
         private static final int DIGITIZER_WIDTH = 11864;
@@ -129,7 +128,7 @@ public final class CalligraphyReplayService extends Service {
                 draw[i] = true;
             }
             Object trail = trailConstructor.newInstance();
-            set(trail, "pen_type", PEN_CALLIGRAPHY);
+            set(trail, "pen_type", input.getInt("penType"));
             set(trail, "m_thickness", thickness);
             set(trail, "flag_penup", -1);
             set(trail, "rec_mod", 10);

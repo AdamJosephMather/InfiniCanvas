@@ -5,6 +5,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
+import android.os.Process;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.View;
@@ -31,6 +32,8 @@ final class PanPreview {
         this.onFrame = onFrame;
     }
 
+    boolean isBuilding() { return building; }
+
     void discard() {
         revision++;
         frame = null;
@@ -47,6 +50,7 @@ final class PanPreview {
         int requestedRevision = revision;
         building = true;
         RASTER.execute(() -> {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
             Frame result = render(area, zoom, snapshot);
             host.post(() -> {
                 building = false;

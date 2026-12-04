@@ -17,7 +17,7 @@ import android.util.SparseArray;
 import java.util.Arrays;
 import java.util.function.Consumer;
 
-final class CalligraphyReplay implements ServiceConnection {
+final class PenReplay implements ServiceConnection {
     private static final int MAX_PENDING = 8;
     private static final long REPLAY_TIMEOUT_MS = 900;
     private final Context context;
@@ -30,15 +30,15 @@ final class CalligraphyReplay implements ServiceConnection {
     private int nextId;
     private Runnable afterPending;
 
-    static CalligraphyReplay forNomad(Context context) {
-        return "Supernote Nomad".equalsIgnoreCase(Build.MODEL) ? new CalligraphyReplay(context) : null;
+    static PenReplay forNomad(Context context) {
+        return "Supernote Nomad".equalsIgnoreCase(Build.MODEL) ? new PenReplay(context) : null;
     }
 
-    private CalligraphyReplay(Context context) { this.context = context; }
+    private PenReplay(Context context) { this.context = context; }
 
     void prepare() {
         if (bound || failed) return;
-        bound = context.bindService(new Intent(context, CalligraphyReplayService.class), this,
+        bound = context.bindService(new Intent(context, PenReplayService.class), this,
                 Context.BIND_AUTO_CREATE);
         failed = !bound;
     }
@@ -47,7 +47,7 @@ final class CalligraphyReplay implements ServiceConnection {
         if (!bound) return;
         worker = new Messenger(service);
         try {
-            worker.send(Message.obtain(null, CalligraphyReplayService.PREPARE));
+            worker.send(Message.obtain(null, PenReplayService.PREPARE));
             for (int i = 0; i < pending.size(); i++) worker.send(pending.valueAt(i).message);
         } catch (RemoteException | RuntimeException error) {
             onServiceDisconnected(component);
@@ -67,15 +67,17 @@ final class CalligraphyReplay implements ServiceConnection {
     @Override public void onBindingDied(ComponentName component) { onServiceDisconnected(component); }
     @Override public void onNullBinding(ComponentName component) { onServiceDisconnected(component); }
 
-    void submit(Trace trace, int thickness, Consumer<float[]> callback) {
+    void submit(Trace trace, PenSettings settings, Consumer<float[]> callback) {
         if (!bound || trace.size == 0 || trace.overflowed || pending.size() >= MAX_PENDING) {
             callback.accept(null);
             return;
         }
         int id = ++nextId;
-        Message message = Message.obtain(null, CalligraphyReplayService.REPLAY, id, thickness);
+        Message message = Message.obtain(null, PenReplayService.REPLAY, id, settings.firmwareWidth());
         message.replyTo = replies;
-        message.setData(trace.packet());
+        Bundle data = trace.packet();
+        data.putInt("penType", settings.style.id);
+        message.setData(data);
         Runnable timeout = () -> complete(id, null);
         pending.put(id, new Request(message, callback, timeout));
         handler.postDelayed(timeout, REPLAY_TIMEOUT_MS);
@@ -88,7 +90,7 @@ final class CalligraphyReplay implements ServiceConnection {
     }
 
     private boolean receive(Message reply) {
-        if (reply.what != CalligraphyReplayService.REPLAY) return false;
+        if (reply.what != PenReplayService.REPLAY) return false;
         complete(reply.arg1, reply.getData().getFloatArray("outline"));
         return true;
     }
