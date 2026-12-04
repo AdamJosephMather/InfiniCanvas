@@ -59,7 +59,7 @@ final class SupernotePen {
         if (!view.hasWindowFocus() || view.getWidth() == 0 || view.getHeight() == 0) return;
         view.getLocationOnScreen(origin);
         Rect area = new Rect(origin[0], origin[1], origin[0] + view.getWidth(), origin[1] + view.getHeight());
-        int type = loop ? LOOP : settings.style.firmwareType;
+        int type = loop ? LOOP : settings.style.id;
         int width = loop ? LOOP_WIDTH : settings.firmwareWidth();
         if (requestedArea.equals(area) && requestedType == type && requestedWidth == width) return;
         requestedArea.set(area);
@@ -81,7 +81,7 @@ final class SupernotePen {
     }
 
     boolean isReady(PenSettings settings, boolean loop) {
-        int type = loop ? LOOP : settings.style.firmwareType;
+        int type = loop ? LOOP : settings.style.id;
         int width = loop ? LOOP_WIDTH : settings.firmwareWidth();
         return !requestedArea.isEmpty() && requestedType == type && requestedWidth == width
                 && readyRequest == requestNumber;
@@ -113,8 +113,6 @@ final class SupernotePen {
 
     void markInk() { hasInk = true; }
 
-    void clearInk() { clearInk(null); }
-
     void clearInk(Runnable afterClear) {
         if (!hasInk) {
             if (afterClear != null) afterClear.run();
@@ -126,8 +124,6 @@ final class SupernotePen {
             if (afterClear != null) afterClear.run();
         });
     }
-
-    void stop() { stop(null); }
 
     void stop(Runnable afterClear) {
         if (requestedArea.isEmpty() && !hasInk) {

@@ -39,7 +39,6 @@ final class InkView extends View {
     private static final float MIN_ZOOM = 0.125f;
     private static final float MAX_ZOOM = 8f;
     private static final int HISTORY_LIMIT = 16;
-    private static final long INK_REPAINT_DELAY_MS = 2400;
     private static final long PAN_CLEAN_DELAY_MS = 1500;
     private static final long PANEL_CLEAN_DELAY_MS = 2800;
     private static final long PEN_PROXIMITY_MS = 320;
@@ -67,6 +66,7 @@ final class InkView extends View {
     private final Rect damage = new Rect();
     private final Rect canvasClip = new Rect();
     private final float[] selectionPoints = new float[12];
+    private final int[] screenOrigin = new int[2];
     private final Path guide = new Path();
     private final Set<Stroke> selection = new HashSet<>();
     private final ArrayDeque<List<Stroke>> history = new ArrayDeque<>();
@@ -80,6 +80,8 @@ final class InkView extends View {
     private boolean surfaceTransform;
     private SupernoteDisplay display;
     private SupernotePen firmwarePen;
+    private CalligraphyReplay replay;
+    private CalligraphyReplay.Trace calligraphyTrace;
     private PenSettings penSettings;
     private boolean firmwareStroke;
     private final Runnable repaintInk = this::repaintIdle;
@@ -137,6 +139,10 @@ final class InkView extends View {
         super.onAttachedToWindow();
         display = SupernoteDisplay.forView(this);
         firmwarePen = SupernotePen.connect(this);
+        if (firmwarePen != null) {
+            replay = CalligraphyReplay.forNomad(getContext());
+            prepareCalligraphy();
+        }
         if (display != null && hasWindowFocus()) display.automaticUi(true);
         syncFirmwarePen();
     }
@@ -146,6 +152,8 @@ final class InkView extends View {
         removeCallbacks(refreshPanel);
         pauseFirmwarePen();
         firmwarePen = null;
+        if (replay != null) replay.close();
+        replay = null;
         if (display != null) display.automaticUi(false);
         display = null;
         panPreview.discard();
@@ -168,13 +176,24 @@ final class InkView extends View {
 
     boolean hasActiveInput() { return pen != NONE || penButtonPointer != NONE || navFirst != NONE; }
 
+    void afterPendingInk(Runnable action) {
+        if (replay == null) action.run();
+        else replay.afterPending(action);
+    }
+
     void setPenSettings(PenSettings settings) {
+        pauseFirmwarePen();
         penSettings = settings;
+        prepareCalligraphy();
         tapTool = interruptedTool = null;
         clearSelection();
         showControls();
         syncFirmwarePen();
         changed(false);
+    }
+
+    private void prepareCalligraphy() {
+        if (replay != null && penSettings.style == PenSettings.Style.CALLIGRAPHY) replay.prepare();
     }
 
     void undo() {
@@ -189,11 +208,13 @@ final class InkView extends View {
 
     void deleteSelection() {
         if (pen != NONE || !hasSelection()) return;
+        pauseFirmwarePen();
         remember(snapshot());
         file.strokes.removeAll(selection);
         invalidateInk();
         clearSelection();
         changed(true);
+        syncFirmwarePen();
     }
 
     void finishInput() {
@@ -500,9 +521,18 @@ final class InkView extends View {
                             for (int i = 0; i < event.getHistorySize(); i++) {
                                 sample(event.getHistoricalX(pointer, i), event.getHistoricalY(pointer, i),
                                         event.getHistoricalPressure(pointer, i));
+                                if (calligraphyTrace != null) {
+                                    calligraphyTrace.add(event.getHistoricalX(pointer, i) + screenOrigin[0],
+                                            event.getHistoricalY(pointer, i) + screenOrigin[1],
+                                            event.getHistoricalPressure(pointer, i),
+                                            event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, pointer, i),
+                                            event.getHistoricalOrientation(pointer, i),
+                                            event.getHistoricalEventTime(i));
+                                }
                             }
                         }
                         sample(event.getX(pointer), event.getY(pointer), event.getPressure(pointer));
+                        recordCalligraphy(event, pointer, event.getPressure(pointer));
                         if (!firmwareStroke) showPenPreview();
                     }
                 } else if (penButtonPointer == NONE) {
@@ -524,7 +554,10 @@ final class InkView extends View {
                     listener.onChange(false);
                 } else if (id == pen && event.getDeviceId() == penDevice) {
                     boolean cancelled = (event.getFlags() & MotionEvent.FLAG_CANCELED) != 0;
-                    if (!cancelled) sample(event.getX(index), event.getY(index), lastPressure);
+                    if (!cancelled) {
+                        sample(event.getX(index), event.getY(index), lastPressure);
+                        recordCalligraphy(event, index, lastPressure);
+                    }
                     finishPen(cancelled);
                 }
                 if (id == tapCandidate) {
@@ -622,19 +655,26 @@ final class InkView extends View {
             clearSelection();
         }
         if (gesture == Gesture.INK || gesture == Gesture.LASSO || gesture == Gesture.ERASE) {
-            activeStroke = new Stroke();
+            activeStroke = gesture == Gesture.INK ? new Stroke(penSettings.nibAngle()) : new Stroke();
             strokeStart = event.getEventTime();
         }
-        if (activeStroke != null && firmwarePen != null
+        if (activeStroke != null && firmwarePen != null && !cameraChanged
                 && event.getToolType(pointer) != MotionEvent.TOOL_TYPE_ERASER
                 && !eraserButton.contains(x, y) && !lassoButton.contains(x, y)) {
             firmwareStroke = firmwarePen.isReady(penSettings, isLoop(gesture));
             if (firmwareStroke) {
                 firmwarePen.markInk();
                 if (isLoop(gesture)) Log.d("InfiniCanvasPen", "DrawPath loop preview: " + gesture);
-            }
+            } else pauseFirmwarePen();
         } else {
             pauseFirmwarePen();
+        }
+        if (firmwareStroke && gesture == Gesture.INK && replay != null
+                && penSettings.style == PenSettings.Style.CALLIGRAPHY
+                && getWidth() == CalligraphyReplayService.WIDTH) {
+            getLocationOnScreen(screenOrigin);
+            calligraphyTrace = new CalligraphyReplay.Trace();
+            recordCalligraphy(event, pointer, event.getPressure(pointer));
         }
         sample(x, y, event.getPressure(pointer));
         if (isTransform()) {
@@ -650,9 +690,38 @@ final class InkView extends View {
         listener.onChange(false);
     }
 
+    private void recordCalligraphy(MotionEvent event, int pointer, float pressure) {
+        if (calligraphyTrace == null) return;
+        calligraphyTrace.add(event.getX(pointer) + screenOrigin[0], event.getY(pointer) + screenOrigin[1],
+                pressure, event.getAxisValue(MotionEvent.AXIS_TILT, pointer),
+                event.getOrientation(pointer), event.getEventTime());
+    }
+
+    private void replayCalligraphy(Stroke stroke) {
+        if (calligraphyTrace == null) return;
+        float originX = worldX(-screenOrigin[0]), originY = worldY(-screenOrigin[1]);
+        float scale = 1 / file.zoom;
+        stroke.startOutline(4 * scale);
+        replay.submit(calligraphyTrace, penSettings.firmwareWidth(), outline -> {
+            if (!Stroke.validOutline(outline)) return;
+            for (int i = 0; i < outline.length;) {
+                int end = i + 1 + (int) outline[i];
+                for (i++; i < end; i += 2) {
+                    outline[i] = originX + outline[i] * scale;
+                    outline[i + 1] = originY + outline[i + 1] * scale;
+                    if (!stroke.bounds.contains(outline[i], outline[i + 1])) return;
+                }
+            }
+            stroke.installOutline(outline);
+            invalidateInk();
+            if (inkDamage.isEmpty() && !firmwareStroke && !isTransform()) invalidate();
+            listener.onChange(true);
+        });
+    }
+
     private void syncFirmwarePen() {
         if (firmwarePen == null || pen != NONE) return;
-        if (!hasWindowFocus() || (hasSelection() && !isLoop(selectedTool()))) {
+        if (!hasWindowFocus() || navigating || (hasSelection() && !isLoop(selectedTool()))) {
             pauseFirmwarePen();
         } else if (getWidth() > 0 && getHeight() > 0) {
             firmwarePen.prepare(this, eraserButton, lassoButton, penSettings, isLoop(selectedTool()));
@@ -660,7 +729,24 @@ final class InkView extends View {
     }
 
     private void pauseFirmwarePen() {
-        if (firmwarePen != null) firmwarePen.stop();
+        if (firmwarePen == null) return;
+        Rect redraw = takeFirmwareDamage();
+        firmwarePen.stop(redraw.isEmpty() ? null : () -> post(() -> invalidate(redraw)));
+    }
+
+    private void clearFirmwareInk() {
+        if (firmwarePen == null || inkDamage.isEmpty()) return;
+        Rect redraw = takeFirmwareDamage();
+        firmwarePen.clearInk(() -> post(() -> {
+            if (navigating) invalidate();
+            else invalidate(redraw);
+        }));
+    }
+
+    private Rect takeFirmwareDamage() {
+        Rect redraw = new Rect(inkDamage);
+        inkDamage.setEmpty();
+        return redraw;
     }
 
     private boolean showsTool(Gesture tool) {
@@ -734,27 +820,23 @@ final class InkView extends View {
 
     private void repaintIdle() {
         if (hasActiveInput()) return;
-        if (display == null) {
-            inkDamage.union(pendingClean);
-            if (!inkDamage.isEmpty()) invalidate(inkDamage);
+        if (!pendingClean.isEmpty() && inkDamage.isEmpty()) {
+            if (display == null) invalidate(pendingClean);
+            else display.clean(pendingClean);
         }
-        else if (!inkDamage.isEmpty()) {
-            // Use one ordinary repaint under live ink, including any pending interface damage.
-            inkDamage.union(pendingClean);
-            invalidate(inkDamage);
-        } else if (!pendingClean.isEmpty()) display.clean(pendingClean);
         pendingClean.setEmpty();
-        inkDamage.setEmpty();
         warmPanPreview();
     }
 
     private void schedulePanelCleanup() {
         removeCallbacks(refreshPanel);
-        if (panelNeedsCleanup && !hasActiveInput()) postDelayed(refreshPanel, PANEL_CLEAN_DELAY_MS);
+        if (panelNeedsCleanup && !hasActiveInput() && inkDamage.isEmpty()) {
+            postDelayed(refreshPanel, PANEL_CLEAN_DELAY_MS);
+        }
     }
 
     private void refreshPanelWhenIdle() {
-        if (hasActiveInput() || !hasWindowFocus()) return;
+        if (hasActiveInput() || !hasWindowFocus() || !inkDamage.isEmpty()) return;
         panelNeedsCleanup = false;
         repaintIdle();
         if (display != null) display.cleanPanel();
@@ -806,15 +888,12 @@ final class InkView extends View {
             case LASSO:
             case ERASE:
                 lastPressure = pressure;
-                float dx = 0, dy = 0;
                 if (!activeStroke.points.isEmpty()) {
                     Sample previous = activeStroke.points.get(activeStroke.points.size() - 1);
-                    dx = x - previous.x;
-                    dy = y - previous.y;
                     float step = gesture == Gesture.INK ? 0.32f : 1.5f;
-                    if (distance(dx, dy) * file.zoom < step * dp) break;
+                    if (distance(x - previous.x, y - previous.y) * file.zoom < step * dp) break;
                 }
-                float screenWidth = gesture == Gesture.INK ? penSettings.screenWidth(pressure, dx, dy) : dp;
+                float screenWidth = gesture == Gesture.INK ? penSettings.screenWidth(pressure) : dp;
                 activeStroke.add(new Sample(x, y, screenWidth / file.zoom));
                 break;
             case MOVE:
@@ -858,7 +937,6 @@ final class InkView extends View {
         }
         boolean nativeLoop = firmwareStroke && isLoop(gesture);
         boolean keepLiveInk = firmwareStroke && !nativeLoop && !cancelled;
-        boolean scribble = false;
         if (firmwareStroke && activeStroke != null) {
             boundsOnScreen(activeStroke.bounds, 8 * dp, damage);
             inkDamage.union(damage);
@@ -866,11 +944,12 @@ final class InkView extends View {
         if (!cancelled) {
             if (gesture == Gesture.INK) {
                 remember(snapshot());
-                if (!applyScribble()) file.strokes.add(activeStroke);
-                else {
+                if (!applyScribble()) {
+                    if (keepLiveInk) replayCalligraphy(activeStroke);
+                    file.strokes.add(activeStroke);
+                } else {
                     pauseFirmwarePen();
                     keepLiveInk = false;
-                    scribble = true;
                 }
                 mutated = true;
             } else if (gesture == Gesture.ERASE) {
@@ -902,15 +981,19 @@ final class InkView extends View {
             if (cancelled && !nativeLoop) pauseFirmwarePen();
             firmwareStroke = false;
         }
+        if (!keepLiveInk && !cancelled && gesture == Gesture.INK && erasedBounds.isEmpty()) {
+            boundsOnScreen(activeStroke.bounds, 5 * dp, damage);
+            previousPreview.union(damage);
+        }
         if (mutated) invalidateInk();
         gesture = null;
         pen = NONE;
         penDevice = NONE;
         lastPenContact = SystemClock.uptimeMillis();
         activeStroke = null;
+        calligraphyTrace = null;
         surfaceTransform = false;
-        if (keepLiveInk) scheduleClean(INK_REPAINT_DELAY_MS);
-        else {
+        if (!keepLiveInk) {
             damage.set(previousPreview);
             if (hasSelection()) {
                 selectionDamage(false, previousPreview);
@@ -920,11 +1003,9 @@ final class InkView extends View {
                 boundsOnScreen(erasedBounds, 6 * dp, previousPreview);
                 damage.union(previousPreview);
             }
-            if (scribble || cancelled) damage.union(inkDamage);
             if (nativeLoop) {
                 damage.union(inkDamage);
-                Rect redraw = new Rect(damage);
-                firmwarePen.clearInk(() -> post(() -> redrawClearedLoop(redraw)));
+                clearFirmwareInk();
             }
             if (transformedInSurface) {
                 invalidate(damage);
@@ -935,15 +1016,6 @@ final class InkView extends View {
         if (!keepLiveInk) showControls();
         schedulePanelCleanup();
         listener.onChange(mutated);
-    }
-
-    private void redrawClearedLoop(Rect region) {
-        if (!isAttachedToWindow()) return;
-        if (hasActiveInput()) pendingClean.union(region);
-        else {
-            present(region, false);
-            scheduleClean(220);
-        }
     }
 
     private boolean applyScribble() {
@@ -1033,7 +1105,7 @@ final class InkView extends View {
                 if (!navigating) {
                     navigating = true;
                     removeCallbacks(repaintInk);
-                    if (firmwarePen != null) firmwarePen.clearInk();
+                    pauseFirmwarePen();
                     panInkBounds.set(file.inkBounds());
                 }
                 cameraChanged = true;
@@ -1063,7 +1135,7 @@ final class InkView extends View {
             scheduleClean(PAN_CLEAN_DELAY_MS);
             listener.onChange(true);
         } else if (hadFingers) {
-            if (!pendingClean.isEmpty() || !inkDamage.isEmpty()) scheduleClean(PAN_CLEAN_DELAY_MS);
+            if (!pendingClean.isEmpty()) scheduleClean(PAN_CLEAN_DELAY_MS);
             listener.onChange(false);
         }
         if (hadFingers) schedulePanelCleanup();

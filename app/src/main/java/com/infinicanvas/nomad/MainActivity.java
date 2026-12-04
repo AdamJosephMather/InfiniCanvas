@@ -112,8 +112,11 @@ public final class MainActivity extends Activity {
     }
 
     private void leaveCanvas() {
-        inkView.finishInput();
-        if (saveCanvas()) showFiles();
+        InkView leaving = inkView;
+        leaving.finishInput();
+        leaving.afterPendingInk(() -> {
+            if (inkView == leaving && saveCanvas()) showFiles();
+        });
     }
 
     private void showFiles() {
@@ -249,7 +252,7 @@ public final class MainActivity extends Activity {
         PopupMenu menu = new PopupMenu(this, penMenuButton, Gravity.END);
         SubMenu styles = menu.getMenu().addSubMenu("Pen · " + penSettings.style.label);
         for (PenSettings.Style style : PenSettings.Style.values()) {
-            styles.add(1, style.firmwareType, Menu.NONE, style.label)
+            styles.add(1, style.id, Menu.NONE, style.label)
                     .setCheckable(true).setChecked(style == penSettings.style)
                     .setOnMenuItemClickListener(item -> {
                         usePen(style, savedThickness(style));
@@ -277,7 +280,7 @@ public final class MainActivity extends Activity {
 
     private void usePen(PenSettings.Style style, PenSettings.Thickness thickness) {
         penSettings = new PenSettings(style, thickness);
-        preferences.edit().putInt("pen_type", style.firmwareType)
+        preferences.edit().putInt("pen_type", style.id)
                 .putInt("pen_width_" + style.name(), thickness.ordinal()).apply();
         if (inkView != null) inkView.setPenSettings(penSettings);
     }

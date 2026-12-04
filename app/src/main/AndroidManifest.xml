@@ -12,6 +12,10 @@
         android:supportsRtl="true"
         android:requestLegacyExternalStorage="true"
         tools:ignore="UnusedAttribute">
+        <service
+            android:name=".CalligraphyReplayService"
+            android:exported="false"
+            android:process=":calligraphy" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

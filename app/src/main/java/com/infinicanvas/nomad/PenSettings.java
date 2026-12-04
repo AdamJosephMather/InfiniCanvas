@@ -8,17 +8,17 @@ final class PenSettings {
         CALLIGRAPHY("Calligraphy", 15, 700, 1100, 1800);
 
         final String label;
-        final int firmwareType;
+        final int id;
         final int[] widths;
 
-        Style(String label, int firmwareType, int... widths) {
+        Style(String label, int id, int... widths) {
             this.label = label;
-            this.firmwareType = firmwareType;
+            this.id = id;
             this.widths = widths;
         }
 
         static Style fromId(int id) {
-            for (Style style : values()) if (style.firmwareType == id) return style;
+            for (Style style : values()) if (style.id == id) return style;
             return NEEDLE;
         }
     }
@@ -44,23 +44,14 @@ final class PenSettings {
         this.thickness = thickness;
     }
 
+    float nibAngle() { return style == Style.CALLIGRAPHY ? 45f : Float.NaN; }
+
     int firmwareWidth() { return style.widths[thickness.ordinal()]; }
 
-    // Editable ink stores the sampled width. Pressure and stroke direction approximate
-    // the firmware's Ink and Calligraphy nibs when Android redraws or exports the canvas.
-    float screenWidth(float pressure, float dx, float dy) {
+    float screenWidth(float pressure) {
         float width = firmwareWidth() * 0.009f;
+        if (style != Style.INK) return width;
         float force = (float) Math.sqrt(Math.max(0, Math.min(1, pressure)));
-        switch (style) {
-            case INK:
-                return width * (0.31f + 0.96f * force);
-            case CALLIGRAPHY:
-                float distance = InkGeometry.distance(dx, dy);
-                float crossNib = distance == 0 ? 0.4f
-                        : Math.min(1, Math.abs(dy - dx) * 0.7071f / distance);
-                return width * (0.19f + 0.38f * crossNib) * (0.74f + 0.46f * force);
-            default:
-                return width;
-        }
+        return width * (0.31f + 0.96f * force);
     }
 }
