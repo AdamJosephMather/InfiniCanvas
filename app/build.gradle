@@ -10,8 +10,8 @@ android {
         applicationId 'com.infinicanvas.nomad'
         minSdk 29
         targetSdk 29
-        versionCode 21
-        versionName '0.21'
+        versionCode 26
+        versionName '0.26'
     }
 
     compileOptions {

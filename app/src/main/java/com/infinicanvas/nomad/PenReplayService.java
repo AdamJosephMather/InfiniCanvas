@@ -89,8 +89,10 @@ public final class PenReplayService extends Service {
     private static final class Renderer {
         private static final int DEVICE_NOMAD = 4;
         private static final int PORTRAIT = 0;
-        private static final int DIGITIZER_WIDTH = 11864;
-        private static final int DIGITIZER_HEIGHT = 15819;
+        private static final int DIGITIZER_MAX_X = 15819;
+        private static final int DIGITIZER_MAX_Y = 11864;
+        private static final int RAW_DIGITIZER_AXES = 1;
+        private static final double NOMAD_ORIENTATION_OFFSET = Math.PI / 2;
         private final Constructor<?> trailConstructor;
         private final Object notesRenderer;
         private final Method renderPageTrails;
@@ -114,28 +116,44 @@ public final class PenReplayService extends Service {
             short[] pressures = input.getShortArray("pressures");
             float[] penAngles = input.getFloatArray("angles");
             long[] times = input.getLongArray("times");
+            int penType = input.getInt("penType");
+            boolean calligraphy = penType == PenSettings.Style.CALLIGRAPHY.id;
             int count = times.length;
             int[] points = new int[count * 2];
             short[] angles = new short[count * 2];
             boolean[] draw = new boolean[count];
             for (int i = 0; i < count; i++) {
-                points[i * 2] = Math.round(positions[i * 2] * DIGITIZER_WIDTH / WIDTH);
-                points[i * 2 + 1] = Math.round(positions[i * 2 + 1] * DIGITIZER_HEIGHT / HEIGHT);
-                double tilt = Math.toDegrees(penAngles[i * 2]) * 100;
-                float orientation = penAngles[i * 2 + 1];
-                angles[i * 2] = (short) Math.round(Math.sin(orientation) * tilt);
-                angles[i * 2 + 1] = (short) Math.round(-Math.cos(orientation) * tilt);
+                int x = i * 2;
+                int y = x + 1;
+                if (calligraphy) {
+                    // Notes converts raw positions to screen coordinates but uses the supplied
+                    // tilt as-is. DrawPath rotates the tilt by -90 degrees for Nomad portrait.
+                    points[x] = Math.min(DIGITIZER_MAX_X,
+                            Math.round(positions[y] * (DIGITIZER_MAX_X + 1) / HEIGHT));
+                    points[y] = Math.min(DIGITIZER_MAX_Y,
+                            Math.round((WIDTH - positions[x]) * (DIGITIZER_MAX_Y + 1) / WIDTH));
+                    angles[x] = tiltHundredths(penAngles[x]);
+                    angles[y] = (short) -nomadTiltX(penAngles[y]);
+                } else {
+                    points[x] = Math.round(positions[x] * DIGITIZER_MAX_Y / WIDTH);
+                    points[y] = Math.round(positions[y] * DIGITIZER_MAX_X / HEIGHT);
+                    double tilt = Math.toDegrees(penAngles[x]) * 100;
+                    float orientation = penAngles[y];
+                    angles[x] = (short) Math.round(Math.sin(orientation) * tilt);
+                    angles[y] = (short) Math.round(-Math.cos(orientation) * tilt);
+                }
                 draw[i] = true;
             }
             Object trail = trailConstructor.newInstance();
-            set(trail, "pen_type", input.getInt("penType"));
+            set(trail, "pen_type", penType);
             set(trail, "m_thickness", thickness);
             set(trail, "flag_penup", -1);
             set(trail, "rec_mod", 10);
             set(trail, "m_draw_version", 3);
             set(trail, "walcom_emr_type", 26);
-            set(trail, "max_x", DIGITIZER_WIDTH);
-            set(trail, "max_y", DIGITIZER_HEIGHT);
+            if (calligraphy) set(trail, "m_emr_point_axis", RAW_DIGITIZER_AXES);
+            set(trail, "max_x", calligraphy ? DIGITIZER_MAX_X : DIGITIZER_MAX_Y);
+            set(trail, "max_y", calligraphy ? DIGITIZER_MAX_Y : DIGITIZER_MAX_X);
             set(trail, "m_redraw_width", WIDTH);
             set(trail, "m_redraw_height", HEIGHT);
             set(trail, "points", points);
@@ -165,7 +183,31 @@ public final class PenReplayService extends Service {
                 System.arraycopy(ring, 0, outline, offset, ring.length);
                 offset += ring.length;
             }
-            return CanvasFile.Stroke.validOutline(outline) ? outline : null;
+            if (!CanvasFile.Stroke.validOutline(outline)) return null;
+            if (calligraphy) CalligraphyPressure.adjust(outline, positions, pressures);
+            return outline;
+        }
+
+        private static short nomadTiltX(float orientation) {
+            // Android adds pi/2 to the Nomad's tilt in degrees, then subtracts 2*pi
+            // once if it exceeds pi. Both branches overlap between -pi and pi.
+            double degrees = orientation - NOMAD_ORIENTATION_OFFSET;
+            double wrapped = degrees + 2 * Math.PI;
+            if (orientation > Math.PI || (orientation > -Math.PI
+                    && hundredthsError(wrapped) < hundredthsError(degrees))) {
+                degrees = wrapped;
+            }
+            return tiltHundredths(degrees);
+        }
+
+        private static double hundredthsError(double degrees) {
+            // Recover the branch that lands on the digitizer's hundredth-degree grid.
+            double units = degrees * 100;
+            return Math.abs(units - Math.rint(units));
+        }
+
+        private static short tiltHundredths(double degrees) {
+            return (short) Math.round(100 * Math.max(-90, Math.min(90, degrees)));
         }
 
         private void set(Object trail, String name, Object value) throws IllegalAccessException {
